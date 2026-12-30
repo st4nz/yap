@@ -187,8 +187,7 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
             continue;
         }
 
-        let (audio_tx, audio_rx) = mpsc::channel::<Vec<f32>>();
-        let capture = match audio::start_capture(audio_tx) {
+        let mut capture = match audio::start_capture() {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[yap] {e}");
@@ -218,6 +217,7 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
 
         let mut committed = String::new();
         let mut live_typed = String::new();
+        let mut batch = Vec::with_capacity(4096);
         let mut stop = false;
 
         while !stop {
@@ -228,10 +228,8 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
 
-            let mut batch = Vec::new();
-            while let Ok(chunk) = audio_rx.try_recv() {
-                batch.extend_from_slice(&chunk);
-            }
+            batch.clear();
+            capture.drain_into(&mut batch);
             if !batch.is_empty() {
                 if use_ui {
                     macos::ui_set_mic_level(audio::mic_level());
@@ -243,16 +241,15 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
         }
 
         // Stop mic immediately (turns off orange dot) and flush buffered audio.
-        drop(capture);
+        capture.stop();
         if use_ui {
             macos::ui_set_mic_level(0.0);
         }
-        let mut tail = Vec::new();
-        while let Ok(chunk) = audio_rx.try_recv() {
-            tail.extend_from_slice(&chunk);
-        }
-        if !tail.is_empty() {
-            for ev in session.push(&tail) {
+        batch.clear();
+        capture.drain_into(&mut batch);
+        drop(capture);
+        if !batch.is_empty() {
+            for ev in session.push(&batch) {
                 handle_event(ev, &mut committed, &mut live_typed, can_type);
             }
         }
