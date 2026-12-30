@@ -5,6 +5,9 @@
 #import <Foundation/Foundation.h>
 #import <ServiceManagement/ServiceManagement.h>
 
+extern void vk_updater_start(void);
+extern void vk_updater_check_now(void);
+
 typedef void (*vk_key_cb_t)(int key_index);
 typedef void (*vk_bool_cb_t)(int value);
 typedef void (*vk_void_cb_t)(void);
@@ -344,6 +347,10 @@ static CGColorRef vk_pill_idle_border(void) {
     hidePill.target = self;
     [pm addItem:hidePill];
 
+    NSMenuItem *updItem = [[NSMenuItem alloc] initWithTitle:@"Check for updates…" action:@selector(checkForUpdates:) keyEquivalent:@""];
+    updItem.target = self;
+    [pm addItem:updItem];
+
     [pm addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Yap" action:@selector(quitApp:) keyEquivalent:@"q"];
@@ -354,6 +361,7 @@ static CGColorRef vk_pill_idle_border(void) {
     self.pillEnabled = YES;
     [self setupFloatingPill];
     [self updateIconListening:NO error:NO detail:nil];
+    vk_updater_start();
 
     // Only auto-open the popover on launch when setup is needed; otherwise keep RAM minimal.
     if (!(vk_has_mic() && vk_has_ax() && vk_has_input())) {
@@ -558,7 +566,7 @@ static BOOL vk_launch_at_login_enabled(void) {
 
     // Minimal footer
     NSButton *copyBtn = [NSButton buttonWithTitle:@"Copy last" target:self action:@selector(copyLast:)];
-    copyBtn.frame = NSMakeRect(pad, 9, 80, 18);
+    copyBtn.frame = NSMakeRect(pad, 9, 72, 18);
     copyBtn.bordered = NO;
     copyBtn.alignment = NSTextAlignmentLeft;
     copyBtn.font = [NSFont systemFontOfSize:11.5];
@@ -567,6 +575,14 @@ static BOOL vk_launch_at_login_enabled(void) {
     copyBtn.enabled = hasLast;
     [bottom addSubview:copyBtn];
     self.lastCopyBtn = copyBtn;
+
+    NSButton *updBtn = [NSButton buttonWithTitle:@"Updates" target:self action:@selector(checkForUpdates:)];
+    updBtn.frame = NSMakeRect((kPopW - 68) * 0.5, 9, 68, 18);
+    updBtn.bordered = NO;
+    updBtn.alignment = NSTextAlignmentCenter;
+    updBtn.font = [NSFont systemFontOfSize:11.5];
+    updBtn.contentTintColor = [NSColor secondaryLabelColor];
+    [bottom addSubview:updBtn];
 
     NSButton *quitBtn = [NSButton buttonWithTitle:@"Quit" target:self action:@selector(quitApp:)];
     quitBtn.frame = NSMakeRect(kPopW - pad - 48, 9, 48, 18);
@@ -998,6 +1014,14 @@ static BOOL vk_launch_at_login_enabled(void) {
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
     [pb clearContents];
     [pb setString:self.lastTranscript forType:NSPasteboardTypeString];
+}
+
+- (void)checkForUpdates:(id)sender {
+    (void)sender;
+    if (self.popover && self.popover.isShown) {
+        [self.popover performClose:nil];
+    }
+    vk_updater_check_now();
 }
 
 - (void)quitApp:(id)sender {
