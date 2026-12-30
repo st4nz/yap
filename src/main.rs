@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use macos::TriggerKey;
 use tinyasr::{Event, Models, Options, Session, Word};
@@ -16,6 +16,7 @@ const LANG: &str = "en";
 const UI_READY: i32 = 0;
 const UI_LISTENING: i32 = 1;
 const UI_ERROR: i32 = 2;
+const PARTIAL_DEBOUNCE: Duration = Duration::from_millis(40);
 
 static AUTO_ENTER: AtomicBool = AtomicBool::new(false);
 static CMD_TX: OnceLock<Sender<Cmd>> = OnceLock::new();
@@ -170,6 +171,61 @@ fn sync_live_text(typed: &mut String, desired: &str, live_typing: bool) {
     typed.push_str(desired);
 }
 
+struct LiveSync {
+    typed: String,
+    pending: Option<String>,
+    last_sync: Option<Instant>,
+    enabled: bool,
+}
+
+impl LiveSync {
+    fn new(enabled: bool) -> Self {
+        Self {
+            typed: String::new(),
+            pending: None,
+            last_sync: None,
+            enabled,
+        }
+    }
+
+    fn queue_partial(&mut self, desired: String, now: Instant) {
+        if !self.enabled {
+            return;
+        }
+        if self.should_flush(now) {
+            self.pending = None;
+            sync_live_text(&mut self.typed, &desired, true);
+            self.last_sync = Some(now);
+        } else {
+            self.pending = Some(desired);
+        }
+    }
+
+    fn flush_if_due(&mut self, now: Instant) {
+        if !self.enabled || !self.should_flush(now) {
+            return;
+        }
+        if let Some(desired) = self.pending.take() {
+            sync_live_text(&mut self.typed, &desired, true);
+            self.last_sync = Some(now);
+        }
+    }
+
+    fn sync_now(&mut self, desired: &str, now: Instant) {
+        self.pending = None;
+        if !self.enabled {
+            return;
+        }
+        sync_live_text(&mut self.typed, desired, true);
+        self.last_sync = Some(now);
+    }
+
+    fn should_flush(&self, now: Instant) -> bool {
+        self.last_sync
+            .map_or(true, |t| now.duration_since(t) >= PARTIAL_DEBOUNCE)
+    }
+}
+
 fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
     let use_ui = !cfg.cli;
     while let Ok(cmd) = rx.recv() {
@@ -216,7 +272,7 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
         }
 
         let mut committed = String::new();
-        let mut live_typed = String::new();
+        let mut live = LiveSync::new(can_type);
         let mut batch = Vec::with_capacity(4096);
         let mut stop = false;
 
@@ -235,9 +291,10 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
                     macos::ui_set_mic_level(audio::mic_level());
                 }
                 for ev in session.push(&batch) {
-                    handle_event(ev, &mut committed, &mut live_typed, can_type);
+                    handle_event(ev, &mut committed, &mut live);
                 }
             }
+            live.flush_if_due(Instant::now());
         }
 
         // Stop mic immediately (turns off orange dot) and flush buffered audio.
@@ -250,12 +307,12 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
         drop(capture);
         if !batch.is_empty() {
             for ev in session.push(&batch) {
-                handle_event(ev, &mut committed, &mut live_typed, can_type);
+                handle_event(ev, &mut committed, &mut live);
             }
         }
 
         for ev in session.finish() {
-            handle_event(ev, &mut committed, &mut live_typed, can_type);
+            handle_event(ev, &mut committed, &mut live);
         }
         drop(session);
         macos::release_idle_memory();
@@ -263,7 +320,7 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
         let text = committed.trim().to_string();
         if text.is_empty() {
             // Clear any stray partial hypothesis typed before VAD decided there was no speech.
-            sync_live_text(&mut live_typed, "", can_type);
+            live.sync_now("", Instant::now());
             eprintln!("\r\x1b[2K[no speech]");
             if use_ui {
                 macos::ui_set_state(UI_READY, None);
@@ -272,7 +329,7 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
         }
 
         // Reconcile the live-typed text with the final punctuated transcript.
-        sync_live_text(&mut live_typed, &text, can_type);
+        live.sync_now(&text, Instant::now());
 
         eprintln!("\r\x1b[2K> {text}");
         if use_ui {
@@ -298,26 +355,21 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
     }
 }
 
-fn handle_event(
-    ev: Event,
-    committed: &mut String,
-    live_typed: &mut String,
-    live_typing: bool,
-) {
+fn handle_event(ev: Event, committed: &mut String, live: &mut LiveSync) {
+    let now = Instant::now();
     match ev {
         Event::Commit(words) => {
             append_words(committed, &words);
-            sync_live_text(live_typed, committed, live_typing);
+            live.sync_now(committed, now);
         }
         Event::Replace(words) => {
             committed.clear();
             append_words(committed, &words);
-            sync_live_text(live_typed, committed, live_typing);
+            live.sync_now(committed, now);
         }
         Event::Partial { open, tail } => {
             let preview = format_preview(committed, &open, &tail);
             if !preview.is_empty() {
-                sync_live_text(live_typed, &preview, live_typing);
                 let shown: String = preview
                     .chars()
                     .rev()
@@ -328,6 +380,7 @@ fn handle_event(
                     .collect();
                 eprint!("\r\x1b[2K[listening] {shown}");
                 let _ = io::stderr().flush();
+                live.queue_partial(preview, now);
             }
         }
         Event::Eou { .. } => {}
@@ -336,7 +389,8 @@ fn handle_event(
 
 #[cfg(test)]
 mod tests {
-    use super::compute_diff;
+    use super::{compute_diff, LiveSync, PARTIAL_DEBOUNCE};
+    use std::time::Instant;
 
     #[test]
     fn diff_appends_and_revises_utf8_cleanly() {
@@ -346,6 +400,20 @@ mod tests {
         assert_eq!(compute_diff("don't", "don’t stop"), (2, "’t stop"));
         assert_eq!(compute_diff("same", "same"), (0, ""));
         assert_eq!(compute_diff("oops", ""), (4, ""));
+    }
+
+    #[test]
+    fn live_sync_debounces_until_interval_elapsed() {
+        let mut sync = LiveSync::new(false);
+        let t0 = Instant::now();
+        sync.last_sync = Some(t0);
+        sync.enabled = true;
+
+        sync.pending = Some("one".into());
+        sync.flush_if_due(t0);
+        assert_eq!(sync.pending.as_deref(), Some("one"));
+        assert!(!sync.should_flush(t0 + PARTIAL_DEBOUNCE / 2));
+        assert!(sync.should_flush(t0 + PARTIAL_DEBOUNCE));
     }
 }
 
