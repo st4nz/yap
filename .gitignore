@@ -1,4 +1,5 @@
 /target/
 /models/
+/dist/
 /*.app/
 .DS_Store

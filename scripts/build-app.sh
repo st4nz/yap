@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 
 IDENTITY="${SIGN_IDENTITY:-Yap Local}"
 APP="Yap.app"
+VERSION="${APP_VERSION:-$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)}"
 
 if [ ! -f models/en-fa.tzf ] || [ ! -f models/silero_vad.onnx ]; then
   echo "Models missing in ./models — run ./scripts/download-models.sh first." >&2
@@ -18,7 +19,7 @@ cp target/release/yap "$APP/Contents/MacOS/yap"
 cp models/en-fa.tzf models/silero_vad.onnx "$APP/Contents/Resources/models/"
 if [ -f assets/AppIcon.icns ]; then cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"; fi
 
-cat > "$APP/Contents/Info.plist" << 'EOF'
+cat > "$APP/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -34,9 +35,9 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
   <key>CFBundleDisplayName</key>
   <string>Yap</string>
   <key>CFBundleVersion</key>
-  <string>0.1.0</string>
+  <string>${VERSION}</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${VERSION}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
