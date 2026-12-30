@@ -354,6 +354,18 @@ extern "C" fn on_enter_toggled(value: i32) {
     AUTO_ENTER.store(value != 0, Ordering::Relaxed);
 }
 
+extern "C" fn on_start_pressed() {
+    if let Some(tx) = CMD_TX.get() {
+        let _ = tx.send(Cmd::Start);
+    }
+}
+
+extern "C" fn on_stop_released() {
+    if let Some(tx) = CMD_TX.get() {
+        let _ = tx.send(Cmd::Stop);
+    }
+}
+
 extern "C" fn on_toggle_clicked() {
     if let Some(tx) = CMD_TX.get() {
         let _ = tx.send(Cmd::Toggle);
@@ -381,6 +393,8 @@ fn main() {
             cfg.enter,
             on_key_selected,
             on_enter_toggled,
+            on_start_pressed,
+            on_stop_released,
             on_toggle_clicked,
             on_quit,
         );

@@ -1,5 +1,7 @@
+#import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 
 typedef void (*vk_key_cb_t)(int key_index);
@@ -8,6 +10,8 @@ typedef void (*vk_void_cb_t)(void);
 
 static vk_key_cb_t g_key_cb = NULL;
 static vk_bool_cb_t g_enter_cb = NULL;
+static vk_void_cb_t g_start_cb = NULL;
+static vk_void_cb_t g_stop_cb = NULL;
 static vk_void_cb_t g_toggle_cb = NULL;
 static vk_void_cb_t g_quit_cb = NULL;
 
@@ -75,11 +79,52 @@ static vk_void_cb_t g_quit_cb = NULL;
 
 @end
 
-@interface VKMenuDelegate : NSObject <NSApplicationDelegate>
+// Push-to-talk button that never steals keyboard focus from the test text field.
+@interface VKPTTButton : NSButton
+@end
+
+@implementation VKPTTButton
+
+- (BOOL)acceptsFirstResponder {
+    return NO;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    if (!self.enabled) return;
+
+    self.highlighted = YES;
+    self.title = @"Listening… (Release to Stop)";
+    self.bezelColor = [NSColor systemRedColor];
+    if (g_start_cb) g_start_cb();
+
+    // Track locally until mouseUp so release always fires even if cursor leaves the button.
+    while (YES) {
+        NSEvent *next = [self.window nextEventMatchingMask:(NSEventMaskLeftMouseUp | NSEventMaskLeftMouseDragged)];
+        if (next.type == NSEventTypeLeftMouseUp) {
+            break;
+        }
+    }
+
+    if (g_stop_cb) g_stop_cb();
+    self.highlighted = NO;
+    self.title = @"Hold to Talk";
+    self.bezelColor = [NSColor controlAccentColor];
+}
+
+@end
+
+@interface VKMenuDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property (strong) NSStatusItem *statusItem;
 @property (strong) NSMenu *sharedMenu;
 @property (strong) NSMenuItem *stateItem;
 @property (strong) NSMenuItem *lastTextItem;
+@property (strong) NSMenuItem *permHeaderItem;
+@property (strong) NSMenuItem *permMicItem;
+@property (strong) NSMenuItem *permAxItem;
+@property (strong) NSMenuItem *permInputItem;
+@property (strong) NSMenuItem *permHintItem;
+@property (strong) NSMenuItem *testDictationItem;
 @property (strong) NSMenuItem *enterItem;
 @property (strong) NSMenuItem *pillToggleItem;
 @property (strong) NSArray<NSMenuItem *> *keyItems;
@@ -87,11 +132,42 @@ static vk_void_cb_t g_quit_cb = NULL;
 @property (strong) VKPillView *pillView;
 @property (strong) NSImageView *pillIcon;
 @property (strong) NSTextField *pillLabel;
+@property (strong) NSWindow *testWindow;
+@property (strong) NSTextField *testStatusLabel;
+@property (strong) NSTextField *testInputField;
+@property (strong) VKPTTButton *testPTTButton;
 @property (copy) NSString *currentKeyLabel;
 @property (copy) NSString *lastTranscript;
 @property (assign) int keyIndex;
 @property (assign) BOOL autoEnter;
+@property (assign) int currentState; // 0 = ready, 1 = listening, 2 = error
 @end
+
+static BOOL vk_has_mic(void) {
+    return [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] == AVAuthorizationStatusAuthorized;
+}
+
+static BOOL vk_has_ax(void) {
+    return AXIsProcessTrusted();
+}
+
+static BOOL vk_has_input(void) {
+    if (@available(macOS 10.15, *)) {
+        return CGPreflightListenEventAccess();
+    }
+    return YES;
+}
+
+static NSImage *vk_tinted_symbol(NSString *name, NSColor *color, NSString *desc) {
+    if (@available(macOS 11.0, *)) {
+        NSImage *img = [NSImage imageWithSystemSymbolName:name accessibilityDescription:desc];
+        if (img) {
+            NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithHierarchicalColor:color];
+            return [img imageWithSymbolConfiguration:cfg];
+        }
+    }
+    return nil;
+}
 
 @implementation VKMenuDelegate
 
@@ -99,6 +175,7 @@ static vk_void_cb_t g_quit_cb = NULL;
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
 
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Yap"];
+    menu.delegate = self;
     self.sharedMenu = menu;
 
     self.stateItem = [[NSMenuItem alloc] initWithTitle:[self readyTitle] action:nil keyEquivalent:@""];
@@ -109,6 +186,35 @@ static vk_void_cb_t g_quit_cb = NULL;
     self.lastTextItem.target = self;
     self.lastTextItem.enabled = NO;
     [menu addItem:self.lastTextItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    // Permissions status + click-to-guide rows
+    self.permHeaderItem = [[NSMenuItem alloc] initWithTitle:@"Permissions" action:nil keyEquivalent:@""];
+    self.permHeaderItem.enabled = NO;
+    [menu addItem:self.permHeaderItem];
+
+    self.permMicItem = [[NSMenuItem alloc] initWithTitle:@"Microphone" action:@selector(fixMicPermission:) keyEquivalent:@""];
+    self.permMicItem.target = self;
+    [menu addItem:self.permMicItem];
+
+    self.permAxItem = [[NSMenuItem alloc] initWithTitle:@"Accessibility" action:@selector(fixAxPermission:) keyEquivalent:@""];
+    self.permAxItem.target = self;
+    [menu addItem:self.permAxItem];
+
+    self.permInputItem = [[NSMenuItem alloc] initWithTitle:@"Input Monitoring" action:@selector(fixInputPermission:) keyEquivalent:@""];
+    self.permInputItem.target = self;
+    [menu addItem:self.permInputItem];
+
+    self.permHintItem = [[NSMenuItem alloc] initWithTitle:@"Click a missing item to open Settings" action:nil keyEquivalent:@""];
+    self.permHintItem.enabled = NO;
+    [menu addItem:self.permHintItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    self.testDictationItem = [[NSMenuItem alloc] initWithTitle:@"Test Dictation…" action:@selector(openTestWindow:) keyEquivalent:@""];
+    self.testDictationItem.target = self;
+    [menu addItem:self.testDictationItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -159,7 +265,61 @@ static vk_void_cb_t g_quit_cb = NULL;
     self.statusItem.menu = menu;
 
     [self setupFloatingPill];
+    [self refreshPermissionsUI];
     [self updateIconListening:NO error:NO detail:nil];
+}
+
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    (void)menu;
+    [self refreshPermissionsUI];
+    if (self.currentState == 0) {
+        [self updateIconListening:NO error:NO detail:nil];
+    }
+}
+
+- (void)configurePermItem:(NSMenuItem *)item granted:(BOOL)granted name:(NSString *)name {
+    if (granted) {
+        item.title = name;
+        item.image = vk_tinted_symbol(@"checkmark.circle.fill", [NSColor systemGreenColor], @"Granted");
+        item.enabled = NO;
+    } else {
+        item.title = [NSString stringWithFormat:@"%@ — Click to allow", name];
+        item.image = vk_tinted_symbol(@"exclamationmark.circle.fill", [NSColor systemOrangeColor], @"Missing");
+        item.enabled = YES;
+    }
+}
+
+- (BOOL)refreshPermissionsUI {
+    BOOL mic = vk_has_mic();
+    BOOL ax = vk_has_ax();
+    BOOL input = vk_has_input();
+    int count = (mic ? 1 : 0) + (ax ? 1 : 0) + (input ? 1 : 0);
+    BOOL allGood = (count == 3);
+
+    self.permHeaderItem.title = allGood
+        ? @"Permissions — All ready (3/3)"
+        : [NSString stringWithFormat:@"Permissions — Action needed (%d/3)", count];
+
+    [self configurePermItem:self.permMicItem granted:mic name:@"Microphone"];
+    [self configurePermItem:self.permAxItem granted:ax name:@"Accessibility (Device Control)"];
+    [self configurePermItem:self.permInputItem granted:input name:@"Input Monitoring"];
+    self.permHintItem.hidden = allGood;
+
+    if (self.testWindow && self.testWindow.isVisible && self.testStatusLabel) {
+        if (allGood) {
+            self.testStatusLabel.stringValue = [NSString stringWithFormat:@"Hold the button (or %@) and speak.", self.currentKeyLabel ?: @"Right Option"];
+            self.testStatusLabel.textColor = [NSColor secondaryLabelColor];
+        } else {
+            NSMutableArray<NSString *> *missing = [NSMutableArray array];
+            if (!mic) [missing addObject:@"Microphone"];
+            if (!ax) [missing addObject:@"Accessibility"];
+            if (!input) [missing addObject:@"Input Monitoring"];
+            self.testStatusLabel.stringValue = [NSString stringWithFormat:@"Missing: %@. Enable in menu bar.", [missing componentsJoinedByString:@", "]];
+            self.testStatusLabel.textColor = [NSColor systemOrangeColor];
+        }
+    }
+
+    return allGood;
 }
 
 - (void)setupFloatingPill {
@@ -232,14 +392,72 @@ static vk_void_cb_t g_quit_cb = NULL;
     self.pillLabel = label;
 }
 
+- (void)ensureTestWindow {
+    if (self.testWindow) return;
+
+    CGFloat w = 340.0;
+    CGFloat h = 196.0;
+    NSWindow *win = [[NSWindow alloc]
+        initWithContentRect:NSMakeRect(0, 0, w, h)
+                  styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
+    win.title = @"Test Dictation";
+    win.releasedWhenClosed = NO;
+    win.level = NSFloatingWindowLevel;
+    [win center];
+
+    NSView *content = win.contentView;
+
+    NSTextField *status = [NSTextField wrappingLabelWithString:@"Hold the button below and speak."];
+    status.frame = NSMakeRect(18, h - 42, w - 36, 28);
+    status.font = [NSFont systemFontOfSize:12.0];
+    status.textColor = [NSColor secondaryLabelColor];
+    [content addSubview:status];
+
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(18, 66, w - 36, h - 116)];
+    field.placeholderString = @"Words appear here as you speak…";
+    field.font = [NSFont systemFontOfSize:13.5];
+    field.bezeled = YES;
+    field.bezelStyle = NSTextFieldRoundedBezel;
+    field.editable = YES;
+    field.selectable = YES;
+    field.usesSingleLineMode = NO;
+    if ([field.cell isKindOfClass:[NSTextFieldCell class]]) {
+        ((NSTextFieldCell *)field.cell).wraps = YES;
+        ((NSTextFieldCell *)field.cell).scrollable = YES;
+    }
+    [content addSubview:field];
+
+    VKPTTButton *ptt = [[VKPTTButton alloc] initWithFrame:NSMakeRect(18, 18, w - 110, 36)];
+    ptt.title = @"Hold to Talk";
+    ptt.bezelStyle = NSBezelStyleRounded;
+    ptt.bezelColor = [NSColor controlAccentColor];
+    ptt.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightSemibold];
+    [content addSubview:ptt];
+
+    NSButton *clearBtn = [NSButton buttonWithTitle:@"Clear" target:self action:@selector(clearTestField:)];
+    clearBtn.frame = NSMakeRect(w - 84, 18, 66, 36);
+    clearBtn.bezelStyle = NSBezelStyleRounded;
+    [content addSubview:clearBtn];
+
+    self.testWindow = win;
+    self.testStatusLabel = status;
+    self.testInputField = field;
+    self.testPTTButton = ptt;
+}
+
 - (NSString *)readyTitle {
     NSString *lbl = self.currentKeyLabel ?: @"Right Option";
     return [NSString stringWithFormat:@"Ready — hold %@", lbl];
 }
 
 - (void)updateIconListening:(BOOL)listening error:(BOOL)isError detail:(NSString *)detail {
+    BOOL permsMissing = !(vk_has_mic() && vk_has_ax() && vk_has_input());
+    BOOL warn = isError || (!listening && permsMissing);
+
     NSStatusBarButton *btn = self.statusItem.button;
-    NSString *sym = isError ? @"exclamationmark.triangle" : (listening ? @"waveform.circle.fill" : @"mic");
+    NSString *sym = listening ? @"waveform.circle.fill" : (warn ? @"exclamationmark.triangle" : @"mic");
 
     if (btn) {
         if (@available(macOS 11.0, *)) {
@@ -248,6 +466,9 @@ static vk_void_cb_t g_quit_cb = NULL;
                 if (listening) {
                     NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithHierarchicalColor:[NSColor systemRedColor]];
                     img = [img imageWithSymbolConfiguration:cfg];
+                } else if (warn) {
+                    NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithHierarchicalColor:[NSColor systemOrangeColor]];
+                    img = [img imageWithSymbolConfiguration:cfg];
                 } else {
                     [img setTemplate:YES];
                 }
@@ -255,33 +476,78 @@ static vk_void_cb_t g_quit_cb = NULL;
                 btn.title = @"";
             }
         } else {
-            btn.title = isError ? @"!" : (listening ? @"●" : @"VK");
+            btn.title = warn ? @"!" : (listening ? @"●" : @"VK");
         }
     }
 
     if (self.pillIcon && self.pillLabel && self.pillView) {
         if (@available(macOS 11.0, *)) {
-            NSImage *pimg = [NSImage imageWithSystemSymbolName:sym accessibilityDescription:@"Yap"];
-            if (pimg) {
-                NSColor *tint = isError ? [NSColor systemOrangeColor] : (listening ? [NSColor systemRedColor] : [NSColor labelColor]);
-                NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithHierarchicalColor:tint];
-                self.pillIcon.image = [pimg imageWithSymbolConfiguration:cfg];
-            }
+            NSColor *tint = listening ? [NSColor systemRedColor] : (warn ? [NSColor systemOrangeColor] : [NSColor labelColor]);
+            self.pillIcon.image = vk_tinted_symbol(sym, tint, @"Yap");
         }
         if (listening) {
             self.pillView.layer.borderColor = [[NSColor colorWithRed:1.0 green:0.25 blue:0.25 alpha:0.85] CGColor];
             self.pillView.layer.backgroundColor = [[NSColor colorWithRed:0.35 green:0.05 blue:0.05 alpha:0.28] CGColor];
             self.pillLabel.stringValue = (detail.length > 0) ? detail : @"Listening…";
-        } else if (isError) {
+        } else if (warn) {
             self.pillView.layer.borderColor = [[NSColor colorWithRed:1.0 green:0.65 blue:0.1 alpha:0.85] CGColor];
             self.pillView.layer.backgroundColor = [[NSColor clearColor] CGColor];
-            self.pillLabel.stringValue = (detail.length > 0) ? detail : @"Check perms";
+            self.pillLabel.stringValue = (isError && detail.length > 0) ? detail : @"Check perms";
         } else {
             self.pillView.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.22] CGColor];
             self.pillView.layer.backgroundColor = [[NSColor clearColor] CGColor];
             self.pillLabel.stringValue = @"Tap to talk";
         }
     }
+}
+
+- (void)fixMicPermission:(NSMenuItem *)sender {
+    (void)sender;
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (status == AVAuthorizationStatusNotDetermined) {
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+            (void)granted;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self refreshPermissionsUI];
+                [self updateIconListening:NO error:NO detail:nil];
+            });
+        }];
+    } else {
+        NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"];
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
+}
+
+- (void)fixAxPermission:(NSMenuItem *)sender {
+    (void)sender;
+    NSDictionary *opts = @{ (__bridge id)kAXTrustedCheckOptionPrompt: @YES };
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+    NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+    [[NSWorkspace sharedWorkspace] openURL:url];
+}
+
+- (void)fixInputPermission:(NSMenuItem *)sender {
+    (void)sender;
+    if (@available(macOS 10.15, *)) {
+        CGRequestListenEventAccess();
+    }
+    NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"];
+    [[NSWorkspace sharedWorkspace] openURL:url];
+}
+
+- (void)openTestWindow:(NSMenuItem *)sender {
+    (void)sender;
+    [self ensureTestWindow];
+    [self refreshPermissionsUI];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.testWindow makeKeyAndOrderFront:nil];
+    [self.testWindow makeFirstResponder:self.testInputField];
+}
+
+- (void)clearTestField:(id)sender {
+    (void)sender;
+    self.testInputField.stringValue = @"";
+    [self.testWindow makeFirstResponder:self.testInputField];
 }
 
 - (void)togglePill:(NSMenuItem *)sender {
@@ -303,6 +569,7 @@ static vk_void_cb_t g_quit_cb = NULL;
     }
     self.stateItem.title = [self readyTitle];
     if (g_key_cb) g_key_cb(idx);
+    [self refreshPermissionsUI];
 }
 
 - (void)toggleEnter:(NSMenuItem *)sender {
@@ -340,12 +607,16 @@ void vk_ui_init(
     int initial_auto_enter,
     vk_key_cb_t key_cb,
     vk_bool_cb_t enter_cb,
+    vk_void_cb_t start_cb,
+    vk_void_cb_t stop_cb,
     vk_void_cb_t toggle_cb,
     vk_void_cb_t quit_cb
 ) {
     @autoreleasepool {
         g_key_cb = key_cb;
         g_enter_cb = enter_cb;
+        g_start_cb = start_cb;
+        g_stop_cb = stop_cb;
         g_toggle_cb = toggle_cb;
         g_quit_cb = quit_cb;
 
@@ -371,6 +642,8 @@ void vk_ui_set_state(int state, const char *detail_utf8) {
     NSString *detail = detail_utf8 ? [NSString stringWithUTF8String:detail_utf8] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!g_delegate) return;
+        g_delegate.currentState = state;
+        [g_delegate refreshPermissionsUI];
         if (state == 1) {
             [g_delegate updateIconListening:YES error:NO detail:detail];
             g_delegate.stateItem.title = detail.length > 0 ? detail : @"Listening…";

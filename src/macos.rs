@@ -165,6 +165,8 @@ unsafe extern "C" {
         initial_auto_enter: i32,
         key_cb: extern "C" fn(i32),
         enter_cb: extern "C" fn(i32),
+        start_cb: extern "C" fn(),
+        stop_cb: extern "C" fn(),
         toggle_cb: extern "C" fn(),
         quit_cb: extern "C" fn(),
     );
@@ -179,6 +181,8 @@ pub fn ui_init(
     auto_enter: bool,
     key_cb: extern "C" fn(i32),
     enter_cb: extern "C" fn(i32),
+    start_cb: extern "C" fn(),
+    stop_cb: extern "C" fn(),
     toggle_cb: extern "C" fn(),
     quit_cb: extern "C" fn(),
 ) {
@@ -188,6 +192,8 @@ pub fn ui_init(
             if auto_enter { 1 } else { 0 },
             key_cb,
             enter_cb,
+            start_cb,
+            stop_cb,
             toggle_cb,
             quit_cb,
         );
