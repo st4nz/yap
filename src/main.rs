@@ -26,6 +26,7 @@ struct Config {
     vad: PathBuf,
     key: TriggerKey,
     threads: usize,
+    idle_unload: Duration,
     enter: bool,
     stdout: bool,
     cli: bool,
@@ -54,7 +55,8 @@ fn parse_args() -> Result<Config, String> {
     let mut model = resolve_default_model("en-fa.tzf");
     let mut vad = resolve_default_model("silero_vad.onnx");
     let mut key = TriggerKey::RightOption;
-    let mut threads: usize = 4;
+    let mut threads: usize = 2;
+    let mut idle_unload_secs: u64 = 120;
     let mut enter = false;
     let mut stdout = false;
     let mut cli = false;
@@ -68,6 +70,12 @@ fn parse_args() -> Result<Config, String> {
             "--threads" => {
                 let v = next_arg(&mut args, "--threads")?;
                 threads = v.parse().map_err(|_| format!("invalid --threads '{v}'"))?;
+            }
+            "--idle-unload" => {
+                let v = next_arg(&mut args, "--idle-unload")?;
+                idle_unload_secs = v
+                    .parse()
+                    .map_err(|_| format!("invalid --idle-unload '{v}'"))?;
             }
             "--enter" => enter = true,
             "--stdout" => {
@@ -88,6 +96,7 @@ fn parse_args() -> Result<Config, String> {
         vad,
         key,
         threads: threads.max(1),
+        idle_unload: Duration::from_secs(idle_unload_secs),
         enter,
         stdout,
         cli,
@@ -111,7 +120,8 @@ OPTIONS:
   --vad <PATH>      Path to silero_vad.onnx [default: bundled or models/silero_vad.onnx]
   --key <KEY>       Hold-to-talk key: right-option, right-cmd, right-ctrl, fn, f18, f19
                     [default: right-option]
-  --threads <N>     Inference threads [default: 4]
+  --threads <N>     Inference threads [default: 2]
+  --idle-unload <S> Unload models after S idle seconds (0 disables) [default: 120]
   --enter           Press Return after pasting (sends straight to agent)
   --stdout          Print transcript to stdout instead of pasting (implies --cli)
   --cli             Run headless without the menu-bar icon
@@ -226,13 +236,54 @@ impl LiveSync {
     }
 }
 
-fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
-    let use_ui = !cfg.cli;
-    while let Ok(cmd) = rx.recv() {
-        if !matches!(cmd, Cmd::Start | Cmd::Toggle) {
-            continue;
-        }
+fn load_models(cfg: &Config) -> Result<Models, String> {
+    let mut models = Models::load_file(&cfg.model, &cfg.vad).map_err(|e| {
+        format!(
+            "error loading models ({}, {}): {e}",
+            cfg.model.display(),
+            cfg.vad.display()
+        )
+    })?;
+    models.set_threads(cfg.threads);
+    if !models.langs().iter().any(|l| l.eq_ignore_ascii_case(LANG)) {
+        return Err(format!(
+            "model does not contain '{LANG}' (has: {})",
+            models.langs().join(", ")
+        ));
+    }
+    Ok(models)
+}
 
+fn wait_for_start(
+    rx: &Receiver<Cmd>,
+    models: &mut Option<Models>,
+    idle_unload: Duration,
+) -> Option<()> {
+    loop {
+        let result = if models.is_some() && !idle_unload.is_zero() {
+            rx.recv_timeout(idle_unload)
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match result {
+            Ok(Cmd::Start | Cmd::Toggle) => return Some(()),
+            Ok(Cmd::Stop) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                if models.take().is_some() {
+                    macos::release_idle_memory();
+                    eprintln!("[yap] models unloaded (idle)");
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn worker_loop(cfg: Config, rx: Receiver<Cmd>) {
+    let use_ui = !cfg.cli;
+    let mut models: Option<Models> = None;
+
+    while wait_for_start(&rx, &mut models, cfg.idle_unload).is_some() {
         let can_type = !cfg.stdout && macos::has_accessibility();
         if !cfg.stdout && !can_type {
             eprintln!("[yap] Accessibility not granted — requesting permission");
@@ -243,6 +294,7 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
             continue;
         }
 
+        // Start capturing before lazy-loading so the first syllable isn't clipped.
         let mut capture = match audio::start_capture() {
             Ok(c) => c,
             Err(e) => {
@@ -254,7 +306,27 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
             }
         };
 
-        let mut session = match Session::new(&models, LANG, Options::default()) {
+        eprint!("\r\x1b[2K[listening]");
+        let _ = io::stderr().flush();
+        if use_ui {
+            macos::ui_set_state(UI_LISTENING, Some("Listening…"));
+        }
+
+        if models.is_none() {
+            match load_models(&cfg) {
+                Ok(m) => models = Some(m),
+                Err(e) => {
+                    eprintln!("\r\x1b[2K[yap] {e}");
+                    if use_ui {
+                        macos::ui_set_state(UI_ERROR, Some("Model error"));
+                    }
+                    continue;
+                }
+            }
+        }
+        let models_ref = models.as_ref().unwrap();
+
+        let mut session = match Session::new(models_ref, LANG, Options::default()) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("[yap] {e}");
@@ -264,12 +336,6 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
                 continue;
             }
         };
-
-        eprint!("\r\x1b[2K[listening]");
-        let _ = io::stderr().flush();
-        if use_ui {
-            macos::ui_set_state(UI_LISTENING, Some("Listening…"));
-        }
 
         let mut committed = String::new();
         let mut live = LiveSync::new(can_type);
@@ -475,36 +541,24 @@ fn main() {
         }
     }
 
-    let mut models = match Models::load_file(&cfg.model, &cfg.vad) {
-        Ok(m) => m,
-        Err(e) => {
-            let msg = format!(
-                "error loading models ({}, {}): {e}",
-                cfg.model.display(),
-                cfg.vad.display()
-            );
-            eprintln!("{msg}");
-            if use_ui {
-                macos::ui_set_state(UI_ERROR, Some("Missing models in Resources/models"));
-                macos::ui_run();
-            }
-            std::process::exit(1);
-        }
-    };
-    models.set_threads(cfg.threads);
-
-    if let Err(e) = Session::new(&models, LANG, Options::default()) {
-        eprintln!("error: {e}");
+    if !cfg.model.exists() || !cfg.vad.exists() {
+        let msg = format!(
+            "missing models ({}, {}) — run ./scripts/download-models.sh",
+            cfg.model.display(),
+            cfg.vad.display()
+        );
+        eprintln!("{msg}");
         if use_ui {
-            macos::ui_set_state(UI_ERROR, Some("Model does not support English"));
+            macos::ui_set_state(UI_ERROR, Some("Missing models in Resources/models"));
             macos::ui_run();
         }
         std::process::exit(1);
     }
 
     eprintln!(
-        "yap ready — English | threads={} | hold {} to talk (Ctrl+C to quit)",
+        "yap ready — English | threads={} | idle-unload={}s | hold {} to talk (Ctrl+C to quit)",
         cfg.threads,
+        cfg.idle_unload.as_secs(),
         key.label()
     );
 
@@ -513,7 +567,7 @@ fn main() {
     let tx_press = tx.clone();
     let tx_release = tx;
 
-    thread::spawn(move || worker_loop(models, cfg, rx));
+    thread::spawn(move || worker_loop(cfg, rx));
 
     let _tap = match macos::attach_key_listener(
         key,
