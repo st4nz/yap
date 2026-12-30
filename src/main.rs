@@ -233,6 +233,9 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
                 batch.extend_from_slice(&chunk);
             }
             if !batch.is_empty() {
+                if use_ui {
+                    macos::ui_set_mic_level(audio::mic_level());
+                }
                 for ev in session.push(&batch) {
                     handle_event(ev, &mut committed, &mut live_typed, can_type);
                 }
@@ -241,6 +244,9 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
 
         // Stop mic immediately (turns off orange dot) and flush buffered audio.
         drop(capture);
+        if use_ui {
+            macos::ui_set_mic_level(0.0);
+        }
         let mut tail = Vec::new();
         while let Ok(chunk) = audio_rx.try_recv() {
             tail.extend_from_slice(&chunk);

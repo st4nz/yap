@@ -173,6 +173,7 @@ unsafe extern "C" {
     fn vk_ui_run();
     fn vk_ui_set_state(state: i32, detail_utf8: *const c_char);
     fn vk_ui_set_last_text(text_utf8: *const c_char);
+    fn vk_ui_set_mic_level(level: f32);
     fn vk_request_accessibility() -> i32;
 }
 
@@ -214,6 +215,10 @@ pub fn ui_set_last_text(text: &str) {
     if let Ok(c) = CString::new(text) {
         unsafe { vk_ui_set_last_text(c.as_ptr()) };
     }
+}
+
+pub fn ui_set_mic_level(level: f32) {
+    unsafe { vk_ui_set_mic_level(level.clamp(0.0, 1.0)) };
 }
 
 struct TapState {

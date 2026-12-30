@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -5,8 +6,31 @@ use cpal::{SampleFormat, Stream};
 
 const TARGET_SR: f64 = 16_000.0;
 
+static MIC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0);
+
+pub fn mic_level() -> f32 {
+    f32::from_bits(MIC_LEVEL_BITS.load(Ordering::Relaxed))
+}
+
+fn store_rms(samples: &[f32]) {
+    if samples.is_empty() {
+        return;
+    }
+    let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
+    let rms = (sum_sq / samples.len() as f32).sqrt();
+    // Map typical speech RMS (~0.01–0.20) smoothly into 0.0..=1.0.
+    let norm = (rms * 6.5).clamp(0.0, 1.0);
+    MIC_LEVEL_BITS.store(norm.to_bits(), Ordering::Relaxed);
+}
+
 pub struct Capture {
     _stream: Stream,
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        MIC_LEVEL_BITS.store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
 }
 
 struct Resampler {
@@ -81,6 +105,7 @@ pub fn start_capture(tx: Sender<Vec<f32>>) -> Result<Capture, String> {
                     let mut out = Vec::with_capacity((mono.len() as f64 / rs.ratio) as usize + 2);
                     rs.process(&mono, &mut out);
                     if !out.is_empty() {
+                        store_rms(&out);
                         let _ = tx.send(out);
                     }
                 },
@@ -103,6 +128,7 @@ pub fn start_capture(tx: Sender<Vec<f32>>) -> Result<Capture, String> {
                     let mut out = Vec::with_capacity((mono.len() as f64 / rs.ratio) as usize + 2);
                     rs.process(&mono, &mut out);
                     if !out.is_empty() {
+                        store_rms(&out);
                         let _ = tx.send(out);
                     }
                 },
@@ -128,6 +154,7 @@ pub fn start_capture(tx: Sender<Vec<f32>>) -> Result<Capture, String> {
                     let mut out = Vec::with_capacity((mono.len() as f64 / rs.ratio) as usize + 2);
                     rs.process(&mono, &mut out);
                     if !out.is_empty() {
+                        store_rms(&out);
                         let _ = tx.send(out);
                     }
                 },
