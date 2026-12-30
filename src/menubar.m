@@ -16,8 +16,8 @@ static vk_void_cb_t g_stop_cb = NULL;
 static vk_void_cb_t g_toggle_cb = NULL;
 static vk_void_cb_t g_quit_cb = NULL;
 
-static const CGFloat kDashW = 420.0;
-static const CGFloat kDashH = 564.0;
+static const CGFloat kPopW = 368.0;
+static const CGFloat kPopH = 516.0;
 #define kWaveBars 22
 
 static NSArray<NSString *> *vk_key_labels(void) {
@@ -284,7 +284,7 @@ static void vk_activate_app(void) {
     self = [super initWithFrame:frame];
     if (self) {
         self.wantsLayer = YES;
-        self.layer.cornerRadius = 12.0;
+        self.layer.cornerRadius = 11.0;
         self.layer.backgroundColor = [[NSColor colorWithWhite:1.0 alpha:0.055] CGColor];
         self.layer.borderWidth = 1.0;
         self.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.10] CGColor];
@@ -295,27 +295,18 @@ static void vk_activate_app(void) {
 
 // ---------- Main Delegate ----------
 
-@interface VKMenuDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate>
+@interface VKMenuDelegate : NSObject <NSApplicationDelegate, NSPopoverDelegate>
 @property (strong) NSStatusItem *statusItem;
-@property (strong) NSMenu *sharedMenu;
-@property (strong) NSMenuItem *stateItem;
-@property (strong) NSMenuItem *lastTextItem;
-@property (strong) NSMenuItem *permHeaderItem;
-@property (strong) NSMenuItem *permMicItem;
-@property (strong) NSMenuItem *permAxItem;
-@property (strong) NSMenuItem *permInputItem;
-@property (strong) NSMenuItem *permHintItem;
-@property (strong) NSMenuItem *enterItem;
-@property (strong) NSMenuItem *pillToggleItem;
-@property (strong) NSArray<NSMenuItem *> *keyItems;
+@property (strong) NSPopover *popover;
+@property (strong) NSMenu *pillMenu;
+@property (strong) NSMenuItem *enterMenuItem;
+@property (strong) NSMenuItem *pillToggleMenuItem;
 
 @property (strong) VKPillPanel *pillPanel;
 @property (strong) VKPillView *pillView;
 @property (strong) NSImageView *pillIcon;
 @property (strong) NSTextField *pillLabel;
 
-@property (strong) NSWindow *dashWindow;
-@property (strong) NSView *statusBadge;
 @property (strong) NSView *statusDot;
 @property (strong) NSTextField *statusBadgeLabel;
 @property (strong) NSTextField *permCountLabel;
@@ -340,123 +331,63 @@ static void vk_activate_app(void) {
 @implementation VKMenuDelegate
 
 - (void)setupUI {
-    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Yap"];
-    menu.delegate = self;
-    self.sharedMenu = menu;
-
-    self.stateItem = [[NSMenuItem alloc] initWithTitle:[self readyTitle] action:nil keyEquivalent:@""];
-    self.stateItem.enabled = NO;
-    [menu addItem:self.stateItem];
-
-    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"Open Yap…" action:@selector(openDashboard:) keyEquivalent:@","];
-    openItem.target = self;
-    [menu addItem:openItem];
-
-    self.lastTextItem = [[NSMenuItem alloc] initWithTitle:@"No transcript yet" action:@selector(copyLast:) keyEquivalent:@""];
-    self.lastTextItem.target = self;
-    self.lastTextItem.enabled = NO;
-    [menu addItem:self.lastTextItem];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    self.permHeaderItem = [[NSMenuItem alloc] initWithTitle:@"Permissions" action:nil keyEquivalent:@""];
-    self.permHeaderItem.enabled = NO;
-    [menu addItem:self.permHeaderItem];
-
-    self.permMicItem = [[NSMenuItem alloc] initWithTitle:@"Microphone" action:@selector(fixMicPermission:) keyEquivalent:@""];
-    self.permMicItem.target = self;
-    [menu addItem:self.permMicItem];
-
-    self.permAxItem = [[NSMenuItem alloc] initWithTitle:@"Accessibility" action:@selector(fixAxPermission:) keyEquivalent:@""];
-    self.permAxItem.target = self;
-    [menu addItem:self.permAxItem];
-
-    self.permInputItem = [[NSMenuItem alloc] initWithTitle:@"Input Monitoring" action:@selector(fixInputPermission:) keyEquivalent:@""];
-    self.permInputItem.target = self;
-    [menu addItem:self.permInputItem];
-
-    self.permHintItem = [[NSMenuItem alloc] initWithTitle:@"Click a missing item to open Settings" action:nil keyEquivalent:@""];
-    self.permHintItem.enabled = NO;
-    [menu addItem:self.permHintItem];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    self.pillToggleItem = [[NSMenuItem alloc] initWithTitle:@"Show floating button" action:@selector(togglePill:) keyEquivalent:@""];
-    self.pillToggleItem.target = self;
-    self.pillToggleItem.state = NSControlStateValueOn;
-    [menu addItem:self.pillToggleItem];
-
-    self.enterItem = [[NSMenuItem alloc] initWithTitle:@"Auto-press Enter" action:@selector(toggleEnter:) keyEquivalent:@""];
-    self.enterItem.target = self;
-    self.enterItem.state = self.autoEnter ? NSControlStateValueOn : NSControlStateValueOff;
-    [menu addItem:self.enterItem];
-
-    NSMenuItem *keyRoot = [[NSMenuItem alloc] initWithTitle:@"Hold-to-talk key" action:nil keyEquivalent:@""];
-    NSMenu *keyMenu = [[NSMenu alloc] initWithTitle:@"Hold-to-talk key"];
     NSArray<NSString *> *labels = vk_key_labels();
-    NSMutableArray<NSMenuItem *> *items = [NSMutableArray array];
-    for (NSUInteger i = 0; i < labels.count; i++) {
-        NSMenuItem *it = [[NSMenuItem alloc] initWithTitle:labels[i] action:@selector(selectKey:) keyEquivalent:@""];
-        it.target = self;
-        it.tag = (NSInteger)i;
-        it.state = ((int)i == self.keyIndex) ? NSControlStateValueOn : NSControlStateValueOff;
-        [keyMenu addItem:it];
-        [items addObject:it];
-    }
-    self.keyItems = items;
     self.currentKeyLabel = labels[MIN(MAX(self.keyIndex, 0), (int)labels.count - 1)];
-    keyRoot.submenu = keyMenu;
-    [menu addItem:keyRoot];
 
-    [menu addItem:[NSMenuItem separatorItem]];
+    // Top-bar status item opens the popover instead of a plain NSMenu.
+    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *btn = self.statusItem.button;
+    if (btn) {
+        btn.target = self;
+        btn.action = @selector(togglePopover:);
+        [btn sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
+    }
+
+    // Minimal right-click context menu for the floating pill.
+    NSMenu *pm = [[NSMenu alloc] initWithTitle:@"Yap"];
+    NSMenuItem *openPop = [[NSMenuItem alloc] initWithTitle:@"Open Menu Bar Panel" action:@selector(openPopoverFromMenu:) keyEquivalent:@""];
+    openPop.target = self;
+    [pm addItem:openPop];
+
+    self.enterMenuItem = [[NSMenuItem alloc] initWithTitle:@"Auto-press Enter" action:@selector(toggleEnterFromMenu:) keyEquivalent:@""];
+    self.enterMenuItem.target = self;
+    self.enterMenuItem.state = self.autoEnter ? NSControlStateValueOn : NSControlStateValueOff;
+    [pm addItem:self.enterMenuItem];
+
+    self.pillToggleMenuItem = [[NSMenuItem alloc] initWithTitle:@"Hide floating pill" action:@selector(hidePillFromMenu:) keyEquivalent:@""];
+    self.pillToggleMenuItem.target = self;
+    [pm addItem:self.pillToggleMenuItem];
+
+    [pm addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit Yap" action:@selector(quitApp:) keyEquivalent:@"q"];
     quitItem.target = self;
-    [menu addItem:quitItem];
-
-    self.statusItem.menu = menu;
+    [pm addItem:quitItem];
+    self.pillMenu = pm;
 
     [self setupFloatingPill];
-    [self buildDashboardWindow];
+    [self setupPopover];
     [self refreshPermissionsUI];
     [self updateIconListening:NO error:NO detail:nil];
-    [self showDashboard];
+
+    // Show the top-bar popover once after the status bar button lays out.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self showPopover];
+    });
 }
 
-- (void)buildDashboardWindow {
-    NSWindow *win = [[NSWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, kDashW, kDashH)
-                  styleMask:(NSWindowStyleMaskTitled |
-                             NSWindowStyleMaskClosable |
-                             NSWindowStyleMaskMiniaturizable |
-                             NSWindowStyleMaskFullSizeContentView)
-                    backing:NSBackingStoreBuffered
-                      defer:NO];
-    win.title = @"Yap";
-    win.titleVisibility = NSWindowTitleHidden;
-    win.titlebarAppearsTransparent = YES;
-    win.releasedWhenClosed = NO;
-    win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
-    win.delegate = self;
-    win.movableByWindowBackground = YES;
-    [win center];
+- (void)setupPopover {
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kPopW, kPopH)];
+    root.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
 
-    NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, kDashW, kDashH)];
-    bg.material = NSVisualEffectMaterialUnderWindowBackground;
-    bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    bg.state = NSVisualEffectStateActive;
-    win.contentView = bg;
-
-    CGFloat pad = 20.0;
-    CGFloat innerW = kDashW - pad * 2.0;
+    CGFloat pad = 16.0;
+    CGFloat innerW = kPopW - pad * 2.0;
 
     // --- Header ---
-    CGFloat headerY = kDashH - 82.0;
-    NSView *badge = [[NSView alloc] initWithFrame:NSMakeRect(pad, headerY, 40, 40)];
+    CGFloat headerY = kPopH - 54.0;
+    NSView *badge = [[NSView alloc] initWithFrame:NSMakeRect(pad, headerY, 36, 36)];
     badge.wantsLayer = YES;
-    badge.layer.cornerRadius = 11.0;
+    badge.layer.cornerRadius = 10.0;
     badge.layer.masksToBounds = YES;
     CAGradientLayer *grad = [CAGradientLayer layer];
     grad.frame = badge.bounds;
@@ -467,133 +398,130 @@ static void vk_activate_app(void) {
     grad.startPoint = CGPointMake(0, 1);
     grad.endPoint = CGPointMake(1, 0);
     [badge.layer addSublayer:grad];
-    NSImageView *badgeIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(9, 9, 22, 22)];
+    NSImageView *badgeIcon = [[NSImageView alloc] initWithFrame:NSMakeRect(8, 8, 20, 20)];
     badgeIcon.image = vk_tinted_symbol(@"waveform", [NSColor whiteColor], @"Yap");
     [badge addSubview:badgeIcon];
-    [bg addSubview:badge];
+    [root addSubview:badge];
 
     NSTextField *titleLbl = [NSTextField labelWithString:@"Yap"];
-    titleLbl.frame = NSMakeRect(pad + 52, headerY + 17, 150, 24);
-    titleLbl.font = [NSFont systemFontOfSize:19.0 weight:NSFontWeightBold];
+    titleLbl.frame = NSMakeRect(pad + 46, headerY + 15, 130, 22);
+    titleLbl.font = [NSFont systemFontOfSize:17.0 weight:NSFontWeightBold];
     titleLbl.textColor = [NSColor labelColor];
-    [bg addSubview:titleLbl];
+    [root addSubview:titleLbl];
 
-    NSTextField *subLbl = [NSTextField labelWithString:@"Offline English dictation · tinyasr"];
-    subLbl.frame = NSMakeRect(pad + 52, headerY + 1, 210, 16);
-    subLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+    NSTextField *subLbl = [NSTextField labelWithString:@"Offline English · tinyasr"];
+    subLbl.frame = NSMakeRect(pad + 46, headerY + 1, 180, 15);
+    subLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightRegular];
     subLbl.textColor = [NSColor secondaryLabelColor];
-    [bg addSubview:subLbl];
+    [root addSubview:subLbl];
 
-    // Status pill badge on top right
-    CGFloat sbW = 104.0;
-    NSView *sb = [[NSView alloc] initWithFrame:NSMakeRect(kDashW - pad - sbW, headerY + 8, sbW, 24)];
+    CGFloat sbW = 92.0;
+    NSView *sb = [[NSView alloc] initWithFrame:NSMakeRect(kPopW - pad - sbW, headerY + 7, sbW, 22)];
     sb.wantsLayer = YES;
-    sb.layer.cornerRadius = 12.0;
+    sb.layer.cornerRadius = 11.0;
     sb.layer.backgroundColor = [[NSColor colorWithWhite:1.0 alpha:0.08] CGColor];
     sb.layer.borderWidth = 1.0;
     sb.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.12] CGColor];
 
-    NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(10, 8, 8, 8)];
+    NSView *dot = [[NSView alloc] initWithFrame:NSMakeRect(9, 7, 8, 8)];
     dot.wantsLayer = YES;
     dot.layer.cornerRadius = 4.0;
     dot.layer.backgroundColor = [[NSColor systemGreenColor] CGColor];
     [sb addSubview:dot];
 
     NSTextField *sbLbl = [NSTextField labelWithString:@"Ready"];
-    sbLbl.frame = NSMakeRect(24, 4, sbW - 30, 16);
-    sbLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    sbLbl.frame = NSMakeRect(22, 3, sbW - 26, 15);
+    sbLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
     sbLbl.textColor = [NSColor labelColor];
     [sb addSubview:sbLbl];
-    [bg addSubview:sb];
+    [root addSubview:sb];
 
-    self.statusBadge = sb;
     self.statusDot = dot;
     self.statusBadgeLabel = sbLbl;
 
-    // --- Section 1: Permissions Card ---
-    CGFloat y = headerY - 26.0;
-    NSTextField *pSec = [self makeSectionLabel:@"PERMISSIONS" frame:NSMakeRect(pad + 2, y, 200, 14)];
-    [bg addSubview:pSec];
+    // --- Permissions Card ---
+    CGFloat y = headerY - 22.0;
+    [root addSubview:[self makeSectionLabel:@"PERMISSIONS" frame:NSMakeRect(pad + 2, y, 180, 13)]];
 
     NSTextField *pCount = [NSTextField labelWithString:@"0 / 3"];
-    pCount.frame = NSMakeRect(kDashW - pad - 60, y, 58, 14);
+    pCount.frame = NSMakeRect(kPopW - pad - 54, y, 52, 13);
     pCount.alignment = NSTextAlignmentRight;
     pCount.font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightSemibold];
     pCount.textColor = [NSColor secondaryLabelColor];
-    [bg addSubview:pCount];
+    [root addSubview:pCount];
     self.permCountLabel = pCount;
 
-    CGFloat pCardH = 138.0;
-    y -= (pCardH + 6.0);
+    CGFloat pCardH = 126.0;
+    y -= (pCardH + 5.0);
     VKCardView *pCard = [[VKCardView alloc] initWithFrame:NSMakeRect(pad, y, innerW, pCardH)];
-    [bg addSubview:pCard];
+    [root addSubview:pCard];
 
     NSArray<NSString *> *pTitles = @[@"Microphone", @"Accessibility", @"Input Monitoring"];
     NSArray<NSString *> *pSubs = @[
-        @"Captures audio only while recording",
-        @"Live-types into any focused input field",
-        @"Detects your global hold-to-talk key"
+        @"Audio while recording",
+        @"Live-types into any field",
+        @"Global hold-to-talk key"
     ];
     NSArray<NSString *> *pSels = @[@"fixMicPermission:", @"fixAxPermission:", @"fixInputPermission:"];
     NSMutableArray<NSTextField *> *pills = [NSMutableArray array];
     NSMutableArray<NSButton *> *btns = [NSMutableArray array];
 
     for (NSUInteger i = 0; i < 3; i++) {
-        CGFloat rowY = pCardH - (CGFloat)(i + 1) * 46.0;
+        CGFloat rowY = pCardH - (CGFloat)(i + 1) * 42.0;
         if (i > 0) {
-            NSView *div = [[NSView alloc] initWithFrame:NSMakeRect(14, rowY + 45.5, innerW - 28, 1.0)];
+            NSView *div = [[NSView alloc] initWithFrame:NSMakeRect(12, rowY + 41.5, innerW - 24, 1.0)];
             div.wantsLayer = YES;
             div.layer.backgroundColor = [[NSColor colorWithWhite:1.0 alpha:0.08] CGColor];
             [pCard addSubview:div];
         }
 
         NSTextField *rt = [NSTextField labelWithString:pTitles[i]];
-        rt.frame = NSMakeRect(14, rowY + 21, 210, 17);
-        rt.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+        rt.frame = NSMakeRect(12, rowY + 19, 190, 16);
+        rt.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
         rt.textColor = [NSColor labelColor];
         [pCard addSubview:rt];
 
         NSTextField *rs = [NSTextField labelWithString:pSubs[i]];
-        rs.frame = NSMakeRect(14, rowY + 6, 255, 14);
-        rs.font = [NSFont systemFontOfSize:11.0];
+        rs.frame = NSMakeRect(12, rowY + 5, 210, 13);
+        rs.font = [NSFont systemFontOfSize:10.5];
         rs.textColor = [NSColor secondaryLabelColor];
         [pCard addSubview:rs];
 
         NSTextField *okLbl = [NSTextField labelWithString:@"Allowed"];
-        okLbl.frame = NSMakeRect(innerW - 76, rowY + 14, 62, 16);
+        okLbl.frame = NSMakeRect(innerW - 68, rowY + 13, 56, 15);
         okLbl.alignment = NSTextAlignmentRight;
-        okLbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+        okLbl.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
         okLbl.textColor = [NSColor systemGreenColor];
         [pCard addSubview:okLbl];
         [pills addObject:okLbl];
 
         NSButton *fix = [NSButton buttonWithTitle:@"Allow" target:self action:NSSelectorFromString(pSels[i])];
-        fix.frame = NSMakeRect(innerW - 78, rowY + 10, 64, 26);
+        fix.frame = NSMakeRect(innerW - 72, rowY + 9, 60, 24);
         fix.bezelStyle = NSBezelStyleRounded;
         fix.bezelColor = [NSColor systemOrangeColor];
-        fix.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+        fix.font = [NSFont systemFontOfSize:11.0 weight:NSFontWeightSemibold];
         [pCard addSubview:fix];
         [btns addObject:fix];
     }
     self.permStatusPills = pills;
     self.permFixButtons = btns;
 
-    // --- Section 2: Try It / Waveform Card ---
-    y -= 24.0;
-    [bg addSubview:[self makeSectionLabel:@"TEST DICTATION" frame:NSMakeRect(pad + 2, y, 200, 14)]];
+    // --- Test Dictation Card ---
+    y -= 20.0;
+    [root addSubview:[self makeSectionLabel:@"TEST DICTATION" frame:NSMakeRect(pad + 2, y, 200, 13)]];
 
-    CGFloat tCardH = 162.0;
-    y -= (tCardH + 6.0);
+    CGFloat tCardH = 148.0;
+    y -= (tCardH + 5.0);
     VKCardView *tCard = [[VKCardView alloc] initWithFrame:NSMakeRect(pad, y, innerW, tCardH)];
-    [bg addSubview:tCard];
+    [root addSubview:tCard];
 
-    VKWaveformView *wave = [[VKWaveformView alloc] initWithFrame:NSMakeRect(16, tCardH - 42, innerW - 32, 30)];
+    VKWaveformView *wave = [[VKWaveformView alloc] initWithFrame:NSMakeRect(14, tCardH - 36, innerW - 28, 24)];
     [tCard addSubview:wave];
     self.waveformView = wave;
 
-    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(14, 54, innerW - 28, 60)];
-    field.placeholderString = @"Click here, hold the button below, and speak…";
-    field.font = [NSFont systemFontOfSize:13.0];
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(12, 50, innerW - 24, 54)];
+    field.placeholderString = @"Click here, hold below, and speak…";
+    field.font = [NSFont systemFontOfSize:12.5];
     field.bezeled = NO;
     field.drawsBackground = YES;
     field.backgroundColor = [NSColor colorWithWhite:0.0 alpha:0.26];
@@ -612,36 +540,35 @@ static void vk_activate_app(void) {
     [tCard addSubview:field];
     self.testInputField = field;
 
-    VKPTTButton *ptt = [[VKPTTButton alloc] initWithFrame:NSMakeRect(14, 12, innerW - 96, 32)];
+    VKPTTButton *ptt = [[VKPTTButton alloc] initWithFrame:NSMakeRect(12, 11, innerW - 88, 30)];
     ptt.title = @"Hold to Talk";
     ptt.bezelStyle = NSBezelStyleRounded;
     ptt.bezelColor = [NSColor systemIndigoColor];
-    ptt.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightSemibold];
+    ptt.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightSemibold];
     [tCard addSubview:ptt];
     self.testPTTButton = ptt;
 
     NSButton *clearBtn = [NSButton buttonWithTitle:@"Clear" target:self action:@selector(clearTestField:)];
-    clearBtn.frame = NSMakeRect(innerW - 74, 12, 60, 32);
+    clearBtn.frame = NSMakeRect(innerW - 68, 11, 56, 30);
     clearBtn.bezelStyle = NSBezelStyleRounded;
     [tCard addSubview:clearBtn];
 
-    // --- Section 3: Controls Card ---
-    y -= 24.0;
-    [bg addSubview:[self makeSectionLabel:@"CONTROLS" frame:NSMakeRect(pad + 2, y, 200, 14)]];
+    // --- Controls Card ---
+    y -= 20.0;
+    [root addSubview:[self makeSectionLabel:@"CONTROLS" frame:NSMakeRect(pad + 2, y, 200, 13)]];
 
-    CGFloat cCardH = 126.0;
-    y -= (cCardH + 6.0);
+    CGFloat cCardH = 114.0;
+    y -= (cCardH + 5.0);
     VKCardView *cCard = [[VKCardView alloc] initWithFrame:NSMakeRect(pad, y, innerW, cCardH)];
-    [bg addSubview:cCard];
+    [root addSubview:cCard];
 
-    // Row 0: Hold-to-talk key
-    CGFloat r0 = cCardH - 42.0;
+    CGFloat r0 = cCardH - 38.0;
     NSTextField *kLbl = [NSTextField labelWithString:@"Hold-to-talk key"];
-    kLbl.frame = NSMakeRect(14, r0 + 12, 180, 17);
-    kLbl.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+    kLbl.frame = NSMakeRect(12, r0 + 10, 160, 16);
+    kLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
     [cCard addSubview:kLbl];
 
-    NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(innerW - 164, r0 + 8, 150, 26) pullsDown:NO];
+    NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(innerW - 154, r0 + 6, 142, 24) pullsDown:NO];
     [popup addItemsWithTitles:vk_key_labels()];
     [popup selectItemAtIndex:MIN(MAX(self.keyIndex, 0), 5)];
     popup.target = self;
@@ -649,38 +576,36 @@ static void vk_activate_app(void) {
     [cCard addSubview:popup];
     self.keyPopup = popup;
 
-    NSView *d1 = [[NSView alloc] initWithFrame:NSMakeRect(14, r0 - 0.5, innerW - 28, 1.0)];
+    NSView *d1 = [[NSView alloc] initWithFrame:NSMakeRect(12, r0 - 0.5, innerW - 24, 1.0)];
     d1.wantsLayer = YES;
     d1.layer.backgroundColor = [[NSColor colorWithWhite:1.0 alpha:0.08] CGColor];
     [cCard addSubview:d1];
 
-    // Row 1: Auto-press Enter
-    CGFloat r1 = cCardH - 84.0;
+    CGFloat r1 = cCardH - 76.0;
     NSTextField *eLbl = [NSTextField labelWithString:@"Auto-press Enter"];
-    eLbl.frame = NSMakeRect(14, r1 + 12, 220, 17);
-    eLbl.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+    eLbl.frame = NSMakeRect(12, r1 + 10, 180, 16);
+    eLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
     [cCard addSubview:eLbl];
 
-    NSSwitch *eSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(innerW - 56, r1 + 8, 42, 24)];
+    NSSwitch *eSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(innerW - 52, r1 + 7, 40, 22)];
     eSw.state = self.autoEnter ? NSControlStateValueOn : NSControlStateValueOff;
     eSw.target = self;
     eSw.action = @selector(switchEnterChanged:);
     [cCard addSubview:eSw];
     self.enterSwitch = eSw;
 
-    NSView *d2 = [[NSView alloc] initWithFrame:NSMakeRect(14, r1 - 0.5, innerW - 28, 1.0)];
+    NSView *d2 = [[NSView alloc] initWithFrame:NSMakeRect(12, r1 - 0.5, innerW - 24, 1.0)];
     d2.wantsLayer = YES;
     d2.layer.backgroundColor = [[NSColor colorWithWhite:1.0 alpha:0.08] CGColor];
     [cCard addSubview:d2];
 
-    // Row 2: Floating pill
-    CGFloat r2 = cCardH - 126.0;
+    CGFloat r2 = cCardH - 114.0;
     NSTextField *fLbl = [NSTextField labelWithString:@"Floating pill"];
-    fLbl.frame = NSMakeRect(14, r2 + 12, 220, 17);
-    fLbl.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+    fLbl.frame = NSMakeRect(12, r2 + 10, 180, 16);
+    fLbl.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
     [cCard addSubview:fLbl];
 
-    NSSwitch *fSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(innerW - 56, r2 + 8, 42, 24)];
+    NSSwitch *fSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(innerW - 52, r2 + 7, 40, 22)];
     fSw.state = NSControlStateValueOn;
     fSw.target = self;
     fSw.action = @selector(switchPillChanged:);
@@ -688,39 +613,72 @@ static void vk_activate_app(void) {
     self.pillSwitch = fSw;
 
     // --- Footer ---
-    NSButton *copyBtn = [NSButton buttonWithTitle:@"Copy last transcript" target:self action:@selector(copyLast:)];
-    copyBtn.frame = NSMakeRect(pad - 2, 12, 150, 26);
+    NSButton *copyBtn = [NSButton buttonWithTitle:@"Copy last" target:self action:@selector(copyLast:)];
+    copyBtn.frame = NSMakeRect(pad - 2, 10, 92, 24);
     copyBtn.bezelStyle = NSBezelStyleRounded;
-    copyBtn.font = [NSFont systemFontOfSize:11.5];
+    copyBtn.font = [NSFont systemFontOfSize:11.0];
     copyBtn.enabled = NO;
-    [bg addSubview:copyBtn];
+    [root addSubview:copyBtn];
     self.lastCopyBtn = copyBtn;
 
-    NSTextField *metaLbl = [NSTextField labelWithString:@"< 1 MB · 100% local"];
-    metaLbl.frame = NSMakeRect(kDashW - pad - 180, 17, 178, 15);
-    metaLbl.alignment = NSTextAlignmentRight;
-    metaLbl.font = [NSFont systemFontOfSize:11.0];
-    metaLbl.textColor = [NSColor tertiaryLabelColor];
-    [bg addSubview:metaLbl];
+    NSButton *quitBtn = [NSButton buttonWithTitle:@"Quit Yap" target:self action:@selector(quitApp:)];
+    quitBtn.frame = NSMakeRect(kPopW - pad - 82, 10, 82, 24);
+    quitBtn.bezelStyle = NSBezelStyleRounded;
+    quitBtn.font = [NSFont systemFontOfSize:11.0];
+    [root addSubview:quitBtn];
 
-    self.dashWindow = win;
+    NSViewController *vc = [[NSViewController alloc] init];
+    vc.view = root;
+
+    NSPopover *pop = [[NSPopover alloc] init];
+    pop.contentViewController = vc;
+    pop.contentSize = NSMakeSize(kPopW, kPopH);
+    pop.behavior = NSPopoverBehaviorTransient;
+    pop.animates = YES;
+    pop.appearance = [NSAppearance appearanceNamed:NSAppearanceNameVibrantDark];
+    pop.delegate = self;
+    self.popover = pop;
 }
 
 - (NSTextField *)makeSectionLabel:(NSString *)text frame:(NSRect)frame {
     NSTextField *lbl = [NSTextField labelWithString:text];
     lbl.frame = frame;
-    lbl.font = [NSFont systemFontOfSize:10.5 weight:NSFontWeightSemibold];
+    lbl.font = [NSFont systemFontOfSize:10.0 weight:NSFontWeightSemibold];
     lbl.textColor = [NSColor secondaryLabelColor];
     return lbl;
 }
 
-- (void)showDashboard {
-    if (!self.dashWindow) return;
+- (void)togglePopover:(id)sender {
+    (void)sender;
+    if (self.popover.isShown) {
+        [self.popover performClose:nil];
+    } else {
+        [self showPopover];
+    }
+}
+
+- (void)openPopoverFromMenu:(id)sender {
+    (void)sender;
+    [self showPopover];
+}
+
+- (void)showPopover {
+    NSStatusBarButton *btn = self.statusItem.button;
+    if (!btn || !self.popover) return;
     [self refreshPermissionsUI];
+    if (self.currentState == 0) {
+        [self updateIconListening:NO error:NO detail:nil];
+    }
     vk_activate_app();
-    [self.dashWindow makeKeyAndOrderFront:nil];
-    [self.dashWindow makeFirstResponder:self.testInputField];
+    [self.popover showRelativeToRect:btn.bounds ofView:btn preferredEdge:NSRectEdgeMinY];
+    [self.popover.contentViewController.view.window makeFirstResponder:self.testInputField];
     [self startPermPolling];
+}
+
+- (void)popoverDidClose:(NSNotification *)notification {
+    (void)notification;
+    [self stopPermPolling];
+    [self.waveformView stopTimer];
 }
 
 - (void)startPermPolling {
@@ -740,7 +698,7 @@ static void vk_activate_app(void) {
 }
 
 - (void)pollTick {
-    if (!self.dashWindow.isVisible) {
+    if (!self.popover.isShown) {
         [self stopPermPolling];
         [self.waveformView stopTimer];
         return;
@@ -751,26 +709,10 @@ static void vk_activate_app(void) {
     }
 }
 
-- (void)windowWillClose:(NSNotification *)notification {
-    if (notification.object == self.dashWindow) {
-        [self stopPermPolling];
-        [self.waveformView stopTimer];
-    }
-}
-
-- (void)windowDidBecomeKey:(NSNotification *)notification {
-    if (notification.object == self.dashWindow) {
-        [self refreshPermissionsUI];
-        if (self.currentState == 0) {
-            [self updateIconListening:NO error:NO detail:nil];
-        }
-    }
-}
-
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     (void)sender;
     (void)flag;
-    [self showDashboard];
+    [self showPopover];
     return YES;
 }
 
@@ -821,7 +763,7 @@ static void vk_activate_app(void) {
     view.layer.masksToBounds = YES;
     view.layer.borderWidth = 1.0;
     view.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.22] CGColor];
-    view.contextMenu = self.sharedMenu;
+    view.contextMenu = self.pillMenu;
 
     NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(13, 9, 18, 18)];
     icon.imageScaling = NSImageScaleProportionallyUpOrDown;
@@ -844,26 +786,6 @@ static void vk_activate_app(void) {
     self.pillLabel = label;
 }
 
-- (void)menuNeedsUpdate:(NSMenu *)menu {
-    (void)menu;
-    [self refreshPermissionsUI];
-    if (self.currentState == 0) {
-        [self updateIconListening:NO error:NO detail:nil];
-    }
-}
-
-- (void)configurePermItem:(NSMenuItem *)item granted:(BOOL)granted name:(NSString *)name {
-    if (granted) {
-        item.title = name;
-        item.image = vk_tinted_symbol(@"checkmark.circle.fill", [NSColor systemGreenColor], @"Granted");
-        item.enabled = NO;
-    } else {
-        item.title = [NSString stringWithFormat:@"%@ — Click to allow", name];
-        item.image = vk_tinted_symbol(@"exclamationmark.circle.fill", [NSColor systemOrangeColor], @"Missing");
-        item.enabled = YES;
-    }
-}
-
 - (BOOL)refreshPermissionsUI {
     BOOL mic = vk_has_mic();
     BOOL ax = vk_has_ax();
@@ -871,15 +793,6 @@ static void vk_activate_app(void) {
     BOOL states[3] = { mic, ax, input };
     int count = (mic ? 1 : 0) + (ax ? 1 : 0) + (input ? 1 : 0);
     BOOL allGood = (count == 3);
-
-    self.permHeaderItem.title = allGood
-        ? @"Permissions — All ready (3/3)"
-        : [NSString stringWithFormat:@"Permissions — Action needed (%d/3)", count];
-
-    [self configurePermItem:self.permMicItem granted:mic name:@"Microphone"];
-    [self configurePermItem:self.permAxItem granted:ax name:@"Accessibility (Device Control)"];
-    [self configurePermItem:self.permInputItem granted:input name:@"Input Monitoring"];
-    self.permHintItem.hidden = allGood;
 
     if (self.permCountLabel) {
         self.permCountLabel.stringValue = [NSString stringWithFormat:@"%d / 3", count];
@@ -891,11 +804,6 @@ static void vk_activate_app(void) {
     }
 
     return allGood;
-}
-
-- (NSString *)readyTitle {
-    NSString *lbl = self.currentKeyLabel ?: @"Right Option";
-    return [NSString stringWithFormat:@"Ready — hold %@", lbl];
 }
 
 - (void)updateIconListening:(BOOL)listening error:(BOOL)isError detail:(NSString *)detail {
@@ -998,19 +906,13 @@ static void vk_activate_app(void) {
     [[NSWorkspace sharedWorkspace] openURL:url];
 }
 
-- (void)openDashboard:(id)sender {
-    (void)sender;
-    [self showDashboard];
-}
-
 - (void)clearTestField:(id)sender {
     (void)sender;
     self.testInputField.stringValue = @"";
-    [self.dashWindow makeFirstResponder:self.testInputField];
+    [self.popover.contentViewController.view.window makeFirstResponder:self.testInputField];
 }
 
 - (void)setPillVisible:(BOOL)show {
-    self.pillToggleItem.state = show ? NSControlStateValueOn : NSControlStateValueOff;
     if (self.pillSwitch) {
         self.pillSwitch.state = show ? NSControlStateValueOn : NSControlStateValueOff;
     }
@@ -1021,48 +923,33 @@ static void vk_activate_app(void) {
     }
 }
 
-- (void)togglePill:(NSMenuItem *)sender {
+- (void)hidePillFromMenu:(id)sender {
     (void)sender;
-    [self setPillVisible:!self.pillPanel.isVisible];
+    [self setPillVisible:NO];
 }
 
 - (void)switchPillChanged:(NSSwitch *)sender {
     [self setPillVisible:(sender.state == NSControlStateValueOn)];
 }
 
-- (void)applyKeyIndex:(int)idx {
+- (void)popupKeyChanged:(NSPopUpButton *)sender {
     NSArray<NSString *> *labels = vk_key_labels();
-    int clamped = MIN(MAX(idx, 0), (int)labels.count - 1);
+    int clamped = MIN(MAX((int)sender.indexOfSelectedItem, 0), (int)labels.count - 1);
     self.keyIndex = clamped;
     self.currentKeyLabel = labels[clamped];
-    for (NSMenuItem *it in self.keyItems) {
-        it.state = (it.tag == clamped) ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    if (self.keyPopup) {
-        [self.keyPopup selectItemAtIndex:clamped];
-    }
-    self.stateItem.title = [self readyTitle];
     if (g_key_cb) g_key_cb(clamped);
-}
-
-- (void)selectKey:(NSMenuItem *)sender {
-    [self applyKeyIndex:(int)sender.tag];
-}
-
-- (void)popupKeyChanged:(NSPopUpButton *)sender {
-    [self applyKeyIndex:(int)sender.indexOfSelectedItem];
 }
 
 - (void)applyAutoEnter:(BOOL)on {
     self.autoEnter = on;
-    self.enterItem.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+    self.enterMenuItem.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     if (self.enterSwitch) {
         self.enterSwitch.state = on ? NSControlStateValueOn : NSControlStateValueOff;
     }
     if (g_enter_cb) g_enter_cb(on ? 1 : 0);
 }
 
-- (void)toggleEnter:(NSMenuItem *)sender {
+- (void)toggleEnterFromMenu:(id)sender {
     (void)sender;
     [self applyAutoEnter:!self.autoEnter];
 }
@@ -1133,13 +1020,10 @@ void vk_ui_set_state(int state, const char *detail_utf8) {
         [g_delegate refreshPermissionsUI];
         if (state == 1) {
             [g_delegate updateIconListening:YES error:NO detail:detail];
-            g_delegate.stateItem.title = detail.length > 0 ? detail : @"Listening…";
         } else if (state == 2) {
             [g_delegate updateIconListening:NO error:YES detail:detail];
-            g_delegate.stateItem.title = detail.length > 0 ? detail : @"Error";
         } else {
             [g_delegate updateIconListening:NO error:NO detail:detail];
-            g_delegate.stateItem.title = detail.length > 0 ? detail : [g_delegate readyTitle];
         }
     });
 }
@@ -1151,11 +1035,6 @@ void vk_ui_set_last_text(const char *text_utf8) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!g_delegate) return;
         g_delegate.lastTranscript = text;
-        NSString *preview = text.length > 42
-            ? [[text substringToIndex:42] stringByAppendingString:@"…"]
-            : text;
-        g_delegate.lastTextItem.title = [NSString stringWithFormat:@"Copy: %@", preview];
-        g_delegate.lastTextItem.enabled = YES;
         if (g_delegate.lastCopyBtn) {
             g_delegate.lastCopyBtn.enabled = YES;
         }
