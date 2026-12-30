@@ -16,6 +16,7 @@ cargo build --release
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/models"
 cp target/release/yap "$APP/Contents/MacOS/yap"
 cp models/en-fa.tzf models/silero_vad.onnx "$APP/Contents/Resources/models/"
+if [ -f assets/AppIcon.icns ]; then cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"; fi
 
 cat > "$APP/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -24,6 +25,8 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 <dict>
   <key>CFBundleExecutable</key>
   <string>yap</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>io.github.st4nz.yap</string>
   <key>CFBundleName</key>
