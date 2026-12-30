@@ -1,0 +1,22 @@
+[package]
+name = "yap"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Tiny offline push-to-talk live dictation app for macOS, powered by tinyasr"
+repository = "https://github.com/st4nz/yap"
+
+[dependencies]
+tinyasr = { path = "vendor/tinyasr" }
+cpal = "0.15"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Keep tinyasr's SIMD inference kernels fast while keeping the wrapper tiny.
+[profile.release.package.tinyasr]
+opt-level = 3
