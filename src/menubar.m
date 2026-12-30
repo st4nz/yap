@@ -3,6 +3,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <ServiceManagement/ServiceManagement.h>
 
 typedef void (*vk_key_cb_t)(int key_index);
 typedef void (*vk_bool_cb_t)(int value);
@@ -286,6 +287,7 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
 @property (strong) NSPopUpButton *keyPopup;
 @property (strong) NSSwitch *enterSwitch;
 @property (strong) NSSwitch *pillSwitch;
+@property (strong) NSSwitch *loginSwitch;
 @property (strong) NSButton *lastCopyBtn;
 @property (strong) NSTimer *permPollTimer;
 
@@ -342,13 +344,20 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
     });
 }
 
+static BOOL vk_launch_at_login_enabled(void) {
+    if (@available(macOS 13.0, *)) {
+        return [SMAppService mainAppService].status == SMAppServiceStatusEnabled;
+    }
+    return NO;
+}
+
 - (void)setupPopover {
     // Follows system Light/Dark appearance automatically — no forced dark chrome.
     CGFloat pad = 14.0;
     CGFloat innerW = kPopW - pad * 2.0;
-    CGFloat bottomH = 266.0;
+    CGFloat bottomH = 296.0;
 
-    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kPopW, 346.0)];
+    NSView *root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kPopW, 376.0)];
     self.popRoot = root;
 
     // --- Header (pinned to top via autoresizingMask) ---
@@ -432,7 +441,7 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
     [bottom addSubview:vk_separator(pad, bottomH - 1.0, innerW)];
 
     // Test dictation field + minimal level meter + Hold to Talk
-    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(pad, 186, innerW, 66)];
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(pad, 216, innerW, 66)];
     field.placeholderString = @"Click here, hold below, and speak…";
     field.font = [NSFont systemFontOfSize:12.5];
     field.bezelStyle = NSTextFieldRoundedBezel;
@@ -446,34 +455,34 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
     [bottom addSubview:field];
     self.testInputField = field;
 
-    VKPTTButton *ptt = [[VKPTTButton alloc] initWithFrame:NSMakeRect(pad - 1, 152, 118, 26)];
+    VKPTTButton *ptt = [[VKPTTButton alloc] initWithFrame:NSMakeRect(pad - 1, 182, 118, 26)];
     ptt.title = @"Hold to Talk";
     ptt.bezelStyle = NSBezelStyleRounded;
     ptt.controlSize = NSControlSizeRegular;
     ptt.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
     [bottom addSubview:ptt];
 
-    VKLevelMeter *meter = [[VKLevelMeter alloc] initWithFrame:NSMakeRect(pad + 126, 158, 72, 14)];
+    VKLevelMeter *meter = [[VKLevelMeter alloc] initWithFrame:NSMakeRect(pad + 126, 188, 72, 14)];
     [bottom addSubview:meter];
     self.levelMeter = meter;
 
     NSButton *clr = [NSButton buttonWithTitle:@"Clear" target:self action:@selector(clearTestField:)];
-    clr.frame = NSMakeRect(kPopW - pad - 48, 152, 48, 26);
+    clr.frame = NSMakeRect(kPopW - pad - 48, 182, 48, 26);
     clr.bordered = NO;
     clr.alignment = NSTextAlignmentRight;
     clr.font = [NSFont systemFontOfSize:11.5];
     clr.contentTintColor = [NSColor secondaryLabelColor];
     [bottom addSubview:clr];
 
-    [bottom addSubview:vk_separator(pad, 140, innerW)];
+    [bottom addSubview:vk_separator(pad, 170, innerW)];
 
     // Settings rows (native macOS alignment, zero nested card chrome)
     NSTextField *kLbl = [NSTextField labelWithString:@"Trigger key"];
-    kLbl.frame = NSMakeRect(pad, 110, 120, 16);
+    kLbl.frame = NSMakeRect(pad, 140, 120, 16);
     kLbl.font = [NSFont systemFontOfSize:12.5];
     [bottom addSubview:kLbl];
 
-    NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(kPopW - pad - 134, 106, 134, 24) pullsDown:NO];
+    NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(kPopW - pad - 134, 136, 134, 24) pullsDown:NO];
     popup.controlSize = NSControlSizeSmall;
     [popup addItemsWithTitles:vk_key_labels()];
     [popup selectItemAtIndex:MIN(MAX(self.keyIndex, 0), 5)];
@@ -483,11 +492,11 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
     self.keyPopup = popup;
 
     NSTextField *eLbl = [NSTextField labelWithString:@"Press Enter after"];
-    eLbl.frame = NSMakeRect(pad, 78, 160, 16);
+    eLbl.frame = NSMakeRect(pad, 108, 160, 16);
     eLbl.font = [NSFont systemFontOfSize:12.5];
     [bottom addSubview:eLbl];
 
-    NSSwitch *eSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(kPopW - pad - 38, 75, 38, 22)];
+    NSSwitch *eSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(kPopW - pad - 38, 105, 38, 22)];
     eSw.controlSize = NSControlSizeSmall;
     eSw.state = self.autoEnter ? NSControlStateValueOn : NSControlStateValueOff;
     eSw.target = self;
@@ -496,17 +505,35 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
     self.enterSwitch = eSw;
 
     NSTextField *fLbl = [NSTextField labelWithString:@"Floating button"];
-    fLbl.frame = NSMakeRect(pad, 48, 160, 16);
+    fLbl.frame = NSMakeRect(pad, 78, 160, 16);
     fLbl.font = [NSFont systemFontOfSize:12.5];
     [bottom addSubview:fLbl];
 
-    NSSwitch *fSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(kPopW - pad - 38, 45, 38, 22)];
+    NSSwitch *fSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(kPopW - pad - 38, 75, 38, 22)];
     fSw.controlSize = NSControlSizeSmall;
     fSw.state = NSControlStateValueOn;
     fSw.target = self;
     fSw.action = @selector(switchPillChanged:);
     [bottom addSubview:fSw];
     self.pillSwitch = fSw;
+
+    NSTextField *lLbl = [NSTextField labelWithString:@"Launch at login"];
+    lLbl.frame = NSMakeRect(pad, 48, 160, 16);
+    lLbl.font = [NSFont systemFontOfSize:12.5];
+    [bottom addSubview:lLbl];
+
+    NSSwitch *lSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(kPopW - pad - 38, 45, 38, 22)];
+    lSw.controlSize = NSControlSizeSmall;
+    lSw.state = vk_launch_at_login_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
+    lSw.target = self;
+    lSw.action = @selector(switchLoginChanged:);
+    if (@available(macOS 13.0, *)) {
+        lSw.enabled = YES;
+    } else {
+        lSw.enabled = NO;
+    }
+    [bottom addSubview:lSw];
+    self.loginSwitch = lSw;
 
     [bottom addSubview:vk_separator(pad, 36, innerW)];
 
@@ -546,7 +573,7 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
 - (void)applyPopoverLayoutForPermsMissing:(BOOL)missing {
     CGFloat pad = 14.0;
     CGFloat innerW = kPopW - pad * 2.0;
-    CGFloat bottomH = 266.0;
+    CGFloat bottomH = 296.0;
     CGFloat permH = missing ? 78.0 : 24.0;
     CGFloat totalH = bottomH + 10.0 + permH + 10.0 + 56.0; // header = 56
 
@@ -730,6 +757,10 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
         }
     }
 
+    if (self.loginSwitch) {
+        self.loginSwitch.state = vk_launch_at_login_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+
     return !missing;
 }
 
@@ -886,6 +917,22 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
 
 - (void)switchEnterChanged:(NSSwitch *)sender {
     [self applyAutoEnter:(sender.state == NSControlStateValueOn)];
+}
+
+- (void)switchLoginChanged:(NSSwitch *)sender {
+    if (@available(macOS 13.0, *)) {
+        SMAppService *svc = [SMAppService mainAppService];
+        NSError *err = nil;
+        if (sender.state == NSControlStateValueOn) {
+            [svc registerAndReturnError:&err];
+        } else {
+            [svc unregisterAndReturnError:&err];
+        }
+        if (err) {
+            NSLog(@"[yap] login item update failed: %@", err.localizedDescription);
+        }
+        sender.state = (svc.status == SMAppServiceStatusEnabled) ? NSControlStateValueOn : NSControlStateValueOff;
+    }
 }
 
 - (void)copyLast:(id)sender {
