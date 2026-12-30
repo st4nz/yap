@@ -273,7 +273,7 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
 
         let mut committed = String::new();
         let mut live = LiveSync::new(can_type);
-        let mut batch = Vec::with_capacity(4096);
+        let mut batch = Vec::with_capacity(1024);
         let mut stop = false;
 
         while !stop {

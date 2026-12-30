@@ -6,8 +6,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 
 const TARGET_SR: f64 = 16_000.0;
-// Power-of-two capacity: ~4 s of 16 kHz mono f32 audio (256 KB).
-const RING_CAP: usize = 65_536;
+// Power-of-two capacity: ~1 s of 16 kHz mono f32 audio (64 KB).
+// Worker loop drains every 20 ms, so 1 s provides 50× headroom.
+const RING_CAP: usize = 16_384;
 const RING_MASK: usize = RING_CAP - 1;
 
 static MIC_LEVEL_BITS: AtomicU32 = AtomicU32::new(0);
