@@ -313,6 +313,7 @@ static CGColorRef vk_pill_idle_border(void) {
 @property (assign) BOOL autoEnter;
 @property (assign) int currentState; // 0 = ready, 1 = listening, 2 = error
 @property (assign) BOOL permsExpanded;
+@property (assign) BOOL pillEnabled;
 @end
 
 @implementation VKMenuDelegate
@@ -350,14 +351,16 @@ static CGColorRef vk_pill_idle_border(void) {
     [pm addItem:quitItem];
     self.pillMenu = pm;
 
+    self.pillEnabled = YES;
     [self setupFloatingPill];
-    [self setupPopover];
-    [self refreshPermissionsUI];
     [self updateIconListening:NO error:NO detail:nil];
 
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self showPopover];
-    });
+    // Only auto-open the popover on launch when setup is needed; otherwise keep RAM minimal.
+    if (!(vk_has_mic() && vk_has_ax() && vk_has_input())) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self showPopover];
+        });
+    }
 }
 
 static BOOL vk_launch_at_login_enabled(void) {
@@ -527,7 +530,7 @@ static BOOL vk_launch_at_login_enabled(void) {
 
     NSSwitch *fSw = [[NSSwitch alloc] initWithFrame:NSMakeRect(kPopW - pad - 38, 75, 38, 22)];
     fSw.controlSize = NSControlSizeSmall;
-    fSw.state = NSControlStateValueOn;
+    fSw.state = self.pillEnabled ? NSControlStateValueOn : NSControlStateValueOff;
     fSw.target = self;
     fSw.action = @selector(switchPillChanged:);
     [bottom addSubview:fSw];
@@ -559,8 +562,9 @@ static BOOL vk_launch_at_login_enabled(void) {
     copyBtn.bordered = NO;
     copyBtn.alignment = NSTextAlignmentLeft;
     copyBtn.font = [NSFont systemFontOfSize:11.5];
-    copyBtn.contentTintColor = [NSColor secondaryLabelColor];
-    copyBtn.enabled = NO;
+    BOOL hasLast = (self.lastTranscript.length > 0);
+    copyBtn.contentTintColor = hasLast ? [NSColor labelColor] : [NSColor secondaryLabelColor];
+    copyBtn.enabled = hasLast;
     [bottom addSubview:copyBtn];
     self.lastCopyBtn = copyBtn;
 
@@ -612,9 +616,29 @@ static BOOL vk_launch_at_login_enabled(void) {
     return [NSString stringWithFormat:@"Hold %@ to dictate", self.currentKeyLabel ?: @"Right Option"];
 }
 
+- (void)releasePopoverViews {
+    self.popover = nil;
+    self.popRoot = nil;
+    self.titleLabel = nil;
+    self.subtitleLabel = nil;
+    self.stateText = nil;
+    self.headerSep = nil;
+    self.permsAllGoodRow = nil;
+    self.permsMissingBox = nil;
+    self.permIcons = nil;
+    self.permButtons = nil;
+    self.bottomStack = nil;
+    self.levelMeter = nil;
+    self.testInputField = nil;
+    self.keyPopup = nil;
+    self.enterSwitch = nil;
+    self.pillSwitch = nil;
+    self.lastCopyBtn = nil;
+}
+
 - (void)togglePopover:(id)sender {
     (void)sender;
-    if (self.popover.isShown) {
+    if (self.popover && self.popover.isShown) {
         [self.popover performClose:nil];
     } else {
         [self showPopover];
@@ -628,7 +652,10 @@ static BOOL vk_launch_at_login_enabled(void) {
 
 - (void)showPopover {
     NSStatusBarButton *btn = self.statusItem.button;
-    if (!btn || !self.popover) return;
+    if (!btn) return;
+    if (!self.popover) {
+        [self setupPopover];
+    }
     [self refreshPermissionsUI];
     if (self.currentState == 0) {
         [self updateIconListening:NO error:NO detail:nil];
@@ -643,6 +670,12 @@ static BOOL vk_launch_at_login_enabled(void) {
     (void)notification;
     [self stopPermPolling];
     [self.levelMeter stopTimer];
+    // Defer view teardown past AppKit's popover close transition to free graphics buffers.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.popover.isShown) {
+            [self releasePopoverViews];
+        }
+    });
 }
 
 - (void)startPermPolling {
@@ -885,13 +918,23 @@ static BOOL vk_launch_at_login_enabled(void) {
 }
 
 - (void)setPillVisible:(BOOL)show {
+    self.pillEnabled = show;
     if (self.pillSwitch) {
         self.pillSwitch.state = show ? NSControlStateValueOn : NSControlStateValueOff;
     }
     if (show) {
-        [self.pillPanel orderFrontRegardless];
-    } else {
+        if (!self.pillPanel) {
+            [self setupFloatingPill];
+            [self updateIconListening:(self.currentState == 1) error:(self.currentState == 2) detail:nil];
+        } else {
+            [self.pillPanel orderFrontRegardless];
+        }
+    } else if (self.pillPanel) {
         [self.pillPanel orderOut:nil];
+        self.pillPanel = nil;
+        self.pillView = nil;
+        self.pillIcon = nil;
+        self.pillLabel = nil;
     }
 }
 
