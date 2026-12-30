@@ -334,7 +334,6 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
 
     [self setupFloatingPill];
     [self setupPopover];
-    self.permsExpanded = YES; // force initial layout
     [self refreshPermissionsUI];
     [self updateIconListening:NO error:NO detail:nil];
 
@@ -541,6 +540,7 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
     self.popover = pop;
 
     [self applyPopoverLayoutForPermsMissing:NO];
+    self.permsExpanded = NO;
 }
 
 - (void)applyPopoverLayoutForPermsMissing:(BOOL)missing {
