@@ -83,7 +83,23 @@ static NSBox *vk_separator(CGFloat x, CGFloat y, CGFloat w) {
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
-@interface VKPillView : NSVisualEffectView
+static CGColorRef vk_pill_idle_bg(void) {
+    NSAppearance *app = [NSApp effectiveAppearance];
+    BOOL dark = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+    return dark
+        ? [[NSColor colorWithWhite:0.12 alpha:0.90] CGColor]
+        : [[NSColor colorWithWhite:0.97 alpha:0.92] CGColor];
+}
+
+static CGColorRef vk_pill_idle_border(void) {
+    NSAppearance *app = [NSApp effectiveAppearance];
+    BOOL dark = [app bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+    return dark
+        ? [[NSColor colorWithWhite:1.0 alpha:0.18] CGColor]
+        : [[NSColor colorWithWhite:0.0 alpha:0.14] CGColor];
+}
+
+@interface VKPillView : NSView
 @property (assign) NSPoint dragStartScreen;
 @property (assign) NSPoint dragStartOrigin;
 @property (assign) BOOL didDrag;
@@ -703,14 +719,12 @@ static BOOL vk_launch_at_login_enabled(void) {
     panel.becomesKeyOnlyIfNeeded = YES;
 
     VKPillView *view = [[VKPillView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
-    view.material = NSVisualEffectMaterialHUDWindow;
-    view.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-    view.state = NSVisualEffectStateActive;
     view.wantsLayer = YES;
     view.layer.cornerRadius = h * 0.5;
     view.layer.masksToBounds = YES;
     view.layer.borderWidth = 1.0;
-    view.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.22] CGColor];
+    view.layer.borderColor = vk_pill_idle_border();
+    view.layer.backgroundColor = vk_pill_idle_bg();
     view.contextMenu = self.pillMenu;
 
     NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(13, 9, 18, 18)];
@@ -799,15 +813,15 @@ static BOOL vk_launch_at_login_enabled(void) {
         }
         if (listening) {
             self.pillView.layer.borderColor = [[NSColor colorWithRed:1.0 green:0.25 blue:0.25 alpha:0.85] CGColor];
-            self.pillView.layer.backgroundColor = [[NSColor colorWithRed:0.35 green:0.05 blue:0.05 alpha:0.28] CGColor];
+            self.pillView.layer.backgroundColor = [[NSColor colorWithRed:0.35 green:0.05 blue:0.05 alpha:0.88] CGColor];
             self.pillLabel.stringValue = (detail.length > 0) ? detail : @"Listening…";
         } else if (warn) {
             self.pillView.layer.borderColor = [[NSColor colorWithRed:1.0 green:0.65 blue:0.1 alpha:0.85] CGColor];
-            self.pillView.layer.backgroundColor = [[NSColor clearColor] CGColor];
+            self.pillView.layer.backgroundColor = vk_pill_idle_bg();
             self.pillLabel.stringValue = (isError && detail.length > 0) ? detail : @"Check perms";
         } else {
-            self.pillView.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.22] CGColor];
-            self.pillView.layer.backgroundColor = [[NSColor clearColor] CGColor];
+            self.pillView.layer.borderColor = vk_pill_idle_border();
+            self.pillView.layer.backgroundColor = vk_pill_idle_bg();
             self.pillLabel.stringValue = @"Tap to talk";
         }
     }
