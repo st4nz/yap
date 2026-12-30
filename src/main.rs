@@ -53,7 +53,7 @@ fn parse_args() -> Result<Config, String> {
     let mut model = resolve_default_model("en-fa.tzf");
     let mut vad = resolve_default_model("silero_vad.onnx");
     let mut key = TriggerKey::RightOption;
-    let mut threads: usize = 2;
+    let mut threads: usize = 4;
     let mut enter = false;
     let mut stdout = false;
     let mut cli = false;
@@ -110,7 +110,7 @@ OPTIONS:
   --vad <PATH>      Path to silero_vad.onnx [default: bundled or models/silero_vad.onnx]
   --key <KEY>       Hold-to-talk key: right-option, right-cmd, right-ctrl, fn, f18, f19
                     [default: right-option]
-  --threads <N>     Inference threads [default: 2]
+  --threads <N>     Inference threads [default: 4]
   --enter           Press Return after pasting (sends straight to agent)
   --stdout          Print transcript to stdout instead of pasting (implies --cli)
   --cli             Run headless without the menu-bar icon
@@ -258,6 +258,7 @@ fn worker_loop(models: Models, cfg: Config, rx: Receiver<Cmd>) {
             handle_event(ev, &mut committed, &mut live_typed, can_type);
         }
         drop(session);
+        macos::release_idle_memory();
 
         let text = committed.trim().to_string();
         if text.is_empty() {

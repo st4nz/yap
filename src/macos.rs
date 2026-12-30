@@ -354,6 +354,16 @@ pub fn run_headless_loop() {
     unsafe { CFRunLoopRun() };
 }
 
+unsafe extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+}
+
+pub fn release_idle_memory() {
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
 pub fn has_accessibility() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
